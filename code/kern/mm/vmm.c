@@ -391,7 +391,50 @@ bool copy_to_user(struct mm_struct *mm, void *dst, const void *src, size_t len)
     {
         return 0;
     }
-    memcpy(dst, src, len);
+
+    if (mm == NULL)
+    {
+        memcpy(dst, src, len);
+        return 1;
+    }
+
+    uintptr_t start = (uintptr_t)dst;
+    uintptr_t end = start + len;
+    for (uintptr_t addr = start; addr < end;
+         addr = ROUNDDOWN(addr, PGSIZE) + PGSIZE)
+    {
+        pte_t *ptep = get_pte(mm->pgdir, addr, 0);
+        if (ptep == NULL || (*ptep & (PTE_V | PTE_U)) != (PTE_V | PTE_U))
+        {
+            return 0;
+        }
+        if ((*ptep & PTE_COW) &&
+            do_pgfault(mm, CAUSE_STORE_PAGE_FAULT, addr) != 0)
+        {
+            return 0;
+        }
+        if (!(*ptep & PTE_W))
+        {
+            return 0;
+        }
+    }
+
+    for (uintptr_t addr = start; addr < end;)
+    {
+        size_t chunk = PGSIZE - PGOFF(addr);
+        if (chunk > end - addr)
+        {
+            chunk = end - addr;
+        }
+        struct Page *page = get_page(mm->pgdir, addr, NULL);
+        if (page == NULL)
+        {
+            return 0;
+        }
+        memcpy((char *)page2kva(page) + PGOFF(addr),
+               (const char *)src + (addr - start), chunk);
+        addr += chunk;
+    }
     return 1;
 }
 

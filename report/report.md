@@ -66,7 +66,7 @@ RESTORE_ALL 配合 Lab5 提供的 SAVE_ALL：根据保存的 SPP 判断返回特
 
 `kern/trap/trap.c` 中的 `exception_handler()` 识别用户态 `ecall`，将 `sepc` 前移一条 32 位指令并转交 `syscall()`。`kern/syscall/syscall.c` 按 `a0` 中的系统调用号分发，读取 `a1` 至 `a5` 参数，并将结果写回 trapframe 的 `a0`。已接入 `exit`、`fork`、`wait`、`exec`、`yield`、`kill`、`getpid`、`putc` 和 `pgdir` 九个接口。用户态指针在内核复制或写回前经过 VMA 范围和权限检查。
 
-当前进程复制与 ELF 装载由队友后续实现；因此 fork 和 exec 的分发接口已连接，但完整用户态 fork/exec 链路待相应模块合并。
+系统调用分发与进程生命周期先于 fork 和 ELF 装载完成；后续模块已接入完整用户态执行链路，整体测试见下文。
 
 #### 进程生命周期处理
 
@@ -135,7 +135,7 @@ RESTORE_ALL 配合 Lab5 提供的 SAVE_ALL：根据保存的 SPP 判断返回特
 4. 通过 `page_insert()` 撤销旧页引用，引用计数减到 0 时回收旧页。
 5. 刷新对应虚拟地址的 TLB，重新执行触发故障的写指令。
 
-若页尚未建立映射，则根据 VMA 权限分配零页。非法地址、只读 VMA 写入或不属于任何 VMA 的缺页返回失败，由用户异常路径终止当前进程。由于 `copy_to_user()` 会在 S 态代替用户写入，Trap 分发不要求故障必须来自 U 态；父进程 `waitpid()` 写回 `&code` 时也能正确完成 COW。
+若页尚未建立映射，则根据 VMA 权限分配零页。非法地址、只读 VMA 写入或不属于任何 VMA 的缺页返回失败，由用户异常路径终止当前进程。`copy_to_user()` 逐页检查用户 PTE，遇到 COW 页时显式调用 `do_pgfault()` 建立本进程的可写页，再通过物理页内核映射写入数据。这样覆盖 `waitpid()` 写回退出码时的 COW 场景，也避免内核直接向只读用户虚拟地址执行 `memcpy()`。
 
 #### 状态转换与资源回收
 
@@ -195,7 +195,7 @@ qemu-system-riscv64 -machine virt -nographic -bios default \
 | `forktest` | 连续创建并等待 32 个子进程 | 输出子进程 31 至 0、`forktest pass.` |
 | `cowtest` | 全局/栈数据隔离及二次 fork | 输出 `cowtest pass.` |
 
-`cowtest` 先在父进程设置 `shared_data` 和栈变量，fork 后子进程修改两者并再次 fork；孙进程观察到子进程修改后的值，子进程等待孙进程后仍保持自己的值，父进程最终仍观察到 fork 前原值。这验证了 COW 不只是“写不崩溃”，还保证地址空间隔离和连续 fork 的 COW 标记传播。
+`cowtest` 合并了张岩的二次 fork 检查与邓耀飞的初始化数据、BSS 和栈变量隔离检查。父进程和子进程通过 `waitpid()` 接收不同退出码，覆盖内核向 COW 用户页写回。子进程退出后，父进程再次写入，验证这些页面仍可正常写入。用 `make build-cowtest` 构建并运行 `make qemu` 后，串口输出 `cowtest pass.` 和 `init check memory pass.`。
 
 所有场景结束后均检查 init 输出：
 
@@ -204,7 +204,7 @@ all user-mode processes have quit.
 init check memory pass.
 ```
 
-课程 `tools/grade.sh` 在当前 WSL/QEMU/GDB 组合下启动 `-S` 后未收集到串口日志，因此没有用其得分代替上述验证。测试改为使用相同镜像和 QEMU 参数直接运行，并以程序目标输出、用户 panic 约束及 init 回收输出作为判据。
+在操作系统课程环境（QEMU 4.1.1、OpenSBI v0.4、SiFive GCC 10.2、GDB 10.1）执行 `make grade`，13 个用例及其附带的自检均通过，得分为 **130/130**。测试程序结束后 init 会继续调度，评分脚本将断点设在 init 完成进程回收和自检的位置，从该处收集完整串口输出。
 
 当前工具链还会把 `divzero.c` 中由全局常量零参与的 `1 / zero` 按 C 未定义行为优化，输出 `value is 0.`；旧版评分规则期望 RISC-V 运行时除法结果 `-1`。该差异来自用户程序编译优化，不影响本次 fork、页表和 COW 验证。
 

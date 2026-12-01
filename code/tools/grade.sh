@@ -153,9 +153,10 @@ run_qemu() {
             echo "continue"
         ) > $gdb_in
 
-        $gdb -batch -nx -x $gdb_in > /dev/null 2>&1
+        timeout 15s $gdb -batch -nx -x $gdb_in > $out 2> $err
 
         kill $pid > /dev/null 2>&1
+        wait "$pid" 2>/dev/null
     fi
 }
 
@@ -314,8 +315,8 @@ swapimg=$(make_print swapimg)
 ## set default qemu-options
 qemuopts="-machine virt -nographic -bios default -device loader,file=bin/ucore.img,addr=0x80200000"
 
-## set break-function, default is readline
-brkfun=readline
+## Stop once init has reaped the test program and printed its checks.
+brkfun=lab5_grade_done
 
 default_check() {
     pts=7

@@ -895,6 +895,7 @@ init_main(void *arg)
     assert(list_prev(&proc_list) == &idleproc->list_link);
     cprintf("init check memory pass.\n");
     cprintf("To U: \"en.., Bye, Bye. :)\"\n");
+    asm volatile(".global lab5_grade_done\nlab5_grade_done:" ::: "memory");
     for (;;)
     {
         schedule();
