@@ -202,7 +202,36 @@ out:
     return ret;
 }
 
-//lab5 function3 YOUR CODE 
+//lab5 function3 2413404
+int dup_mmap(struct mm_struct *to, struct mm_struct *from)
+{
+    assert(to != NULL && from != NULL && to->map_count == 0);
+    int ret = 0;
+
+    lock_mm(from);
+    list_entry_t *le = &from->mmap_list;
+    while ((le = list_next(le)) != &from->mmap_list)
+    {
+        struct vma_struct *src_vma = le2vma(le, list_link);
+        struct vma_struct *dst_vma = vma_create(src_vma->vm_start,
+                                                 src_vma->vm_end,
+                                                 src_vma->vm_flags);
+        if (dst_vma == NULL)
+        {
+            ret = -E_NO_MEM;
+            break;
+        }
+        insert_vma_struct(to, dst_vma);
+        ret = copy_range(to->pgdir, from->pgdir, src_vma->vm_start,
+                         src_vma->vm_end, 1);
+        if (ret != 0)
+        {
+            break;
+        }
+    }
+    unlock_mm(from);
+    return ret;
+}
 
 
 
@@ -239,7 +268,42 @@ bool copy_to_user(struct mm_struct *mm, void *dst, const void *src, size_t len)
     {
         return 0;
     }
-    memcpy(dst, src, len);
+    if (mm == NULL)
+    {
+        memcpy(dst, src, len);
+        return 1;
+    }
+
+    uintptr_t start = (uintptr_t)dst, end = start + len;
+    for (uintptr_t addr = start; addr < end;
+         addr = ROUNDDOWN(addr, PGSIZE) + PGSIZE)
+    {
+        pte_t *ptep = get_pte(mm->pgdir, addr, 0);
+        if (ptep == NULL || (*ptep & (PTE_V | PTE_U)) != (PTE_V | PTE_U))
+        {
+            return 0;
+        }
+        if ((*ptep & PTE_COW) && do_pgfault(mm, CAUSE_STORE_PAGE_FAULT, addr) != 0)
+        {
+            return 0;
+        }
+        if (!(*ptep & PTE_W))
+        {
+            return 0;
+        }
+    }
+    for (uintptr_t addr = start; addr < end;)
+    {
+        size_t chunk = PGSIZE - PGOFF(addr);
+        if (chunk > end - addr)
+        {
+            chunk = end - addr;
+        }
+        struct Page *page = get_page(mm->pgdir, addr, NULL);
+        memcpy((char *)page2kva(page) + PGOFF(addr),
+               (const char *)src + (addr - start), chunk);
+        addr += chunk;
+    }
     return 1;
 }
 
@@ -360,4 +424,51 @@ bool user_mem_check(struct mm_struct *mm, uintptr_t addr, size_t len, bool write
         return 1;
     }
     return KERN_ACCESS(addr, addr + len);
+}
+
+int do_pgfault(struct mm_struct *mm, uint32_t error_code, uintptr_t addr)
+{
+    if (mm == NULL || error_code != CAUSE_STORE_PAGE_FAULT)
+    {
+        return -E_INVAL;
+    }
+
+    if (!user_mem_check(mm, addr, 1, 1))
+    {
+        return -E_INVAL;
+    }
+
+    lock_mm(mm);
+    pte_t *ptep = get_pte(mm->pgdir, addr, 0);
+    if (ptep == NULL ||
+        (*ptep & (PTE_V | PTE_U | PTE_COW | PTE_W)) != (PTE_V | PTE_U | PTE_COW))
+    {
+        unlock_mm(mm);
+        return -E_INVAL;
+    }
+
+    struct Page *old_page = pte2page(*ptep);
+    uint32_t perm = (*ptep & 0x3FF & ~PTE_COW) | PTE_W | PTE_D | PTE_A;
+    if (page_ref(old_page) == 1)
+    {
+        *ptep = pte_create(page2ppn(old_page), perm);
+        tlb_invalidate(mm->pgdir, ROUNDDOWN(addr, PGSIZE));
+        unlock_mm(mm);
+        return 0;
+    }
+
+    struct Page *new_page = alloc_page();
+    if (new_page == NULL)
+    {
+        unlock_mm(mm);
+        return -E_NO_MEM;
+    }
+    memcpy(page2kva(new_page), page2kva(old_page), PGSIZE);
+    int ret = page_insert(mm->pgdir, new_page, ROUNDDOWN(addr, PGSIZE), perm);
+    if (ret != 0)
+    {
+        free_page(new_page);
+    }
+    unlock_mm(mm);
+    return ret;
 }

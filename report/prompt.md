@@ -59,3 +59,61 @@ Case 2：wait 发现僵尸子进程时回收资源；没有子进程时返回错
 Case 3：kill 对无效 PID 或禁止终止的进程返回错误；对有效目标设置退出标记，并唤醒可中断睡眠目标。
 Case 4：yield 设置重调度请求；用户异常退出通过进程退出路径清理。
 Requirements：不修改队友负责的 ELF 加载、地址空间复制和 COW 实现；不加入未实际运行的测试或结果；临时验证桩与脚本不得提交；不执行 git commit 或 push。
+
+## 张岩：ELF 加载与用户程序启动（集成补全）
+
+[PROMPT]
+
+在现有 Lab5/RISC-V uCore 框架中补齐用户 ELF 装载和首次进入用户态的路径，使系统能从内核线程创建用户地址空间、装入 ELF、建立用户栈并通过 `sret` 进入程序入口。保留现有用户链接脚本、系统调用、进程生命周期和 COW 接口。
+
+[RELY]
+
+- ELF 文件结构由 `libs/elf.h` 定义，loadable segment 的地址、文件偏移、文件长度、内存长度和权限由 program header 提供。
+- `mm_create()`、`setup_pgdir()`、`mm_map()`、`pgdir_alloc_page()`、`exit_mmap()`、`put_pgdir()` 管理新地址空间。
+- 用户程序从 `UTEXT` 附近链接，用户栈顶为 `USTACKTOP`，预留长度为 `USTACKSIZE`；`VM_STACK` 的低端 guard 页不应映射。
+- `struct trapframe` 记录用户入口 `epc`、用户 `sp` 和返回特权级状态；`forkrets()` 与 `__trapret` 已提供首次恢复路径。
+- 当前进程内核栈由 `current->kstack` 指向，用户线程启动后仍需保留有效内核栈供 Trap 使用。
+
+[GUARANTEE]
+
+保持 `do_execve(const char *name, size_t len, unsigned char *binary, size_t size)` 接口和现有 ELF 格式，不改变系统调用 ABI、Trap frame 布局或用户链接脚本。
+
+[SPECIFICATION]
+
+Pre-Condition：当前进程具有有效内核栈；输入二进制在内核可读，长度覆盖 ELF header 和 program header 表。
+Post-Condition：成功时建立独立页表和 VMA，复制各 load segment 文件内容、清零 BSS、建立用户栈，并从 ELF entry 返回 U 模式；失败时释放新地址空间且保留当前映像。
+Case 1：只加载 `ELF_PT_LOAD` 段，检查文件范围、内存长度、地址溢出和用户地址范围。
+Case 2：栈区保留首个 guard 页，其余页面映射为用户可读写。
+Case 3：提交新映像后切换 satp 并刷新 TLB，释放旧 mm 的最后引用，构造用户 trapframe 并经 `forkrets()` 返回。
+Requirements：不让用户态直接访问内核映像或内核栈；不在新映像装载失败时破坏旧地址空间；以实际 QEMU 运行记录装载和首次执行结果。
+
+## 邓耀飞：用户进程复制与 COW
+
+[PROMPT]
+
+实现 Lab5 用户进程地址空间复制和写时复制。完成 `copy_mm()`、`dup_mmap()`、`copy_range()`、`do_pgfault()` 及 Trap 中用户 store page fault 的 COW 分发，并加入能验证父子写隔离的用户测试。保持 Lab5 的进程树、用户 ELF、syscall 和页表接口。
+
+[RELY]
+
+- `struct mm_struct` 用 `mm_count` 记录共享地址空间引用，`mmap_list` 保存有序 VMA；`proc_struct.pgdir` 保存页表根物理地址，`mm->pgdir` 保存内核虚拟地址。
+- `CLONE_VM` 表示线程共享同一 mm。普通 fork 创建新 mm、页表根和 VMA，再复制有效页映射。
+- `page_insert()` 维护 Page 引用计数并刷新目标 TLB；`exit_mmap()` 撤销用户页映射并回收空页表，调用前 mm 引用数必须为零。
+- `PTE_SOFT` 是 PTE 中保留给软件使用的位；`PTE_W` 表示硬件可写；`CAUSE_STORE_PAGE_FAULT` 标识写缺页；`VM_WRITE` 表示 VMA 允许写。
+- `trapframe.tval` 保存导致 page fault 的地址，`trap_in_kernel(tf)` 可区分来自 U 模式或 S 模式的故障。
+- `user_mem_check()` 验证 VMA 范围和用户读写权限，`page2kva()` 可在内核中访问物理页内容。
+
+[GUARANTEE]
+
+实现并保持 `copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end, bool share)`、`dup_mmap(struct mm_struct *to, struct mm_struct *from)`、`copy_mm(uint32_t clone_flags, struct proc_struct *proc)` 和 `do_pgfault(struct mm_struct *mm, uint32_t error_code, uintptr_t addr)` 的既有接口。COW 标记使用 PTE 软件保留位，不改变硬件 PPN 与权限字段。
+
+[SPECIFICATION]
+
+Pre-Condition：源页表、VMA 和页引用计数一致；普通 fork 的目标 mm 尚未对外可见；page fault 处理运行于对应进程上下文。
+Post-Condition：普通 fork 得到独立 mm 和 VMA，初始共享可写物理页并标记 COW；首次写入后父子数据隔离；共享 mm 的线程只增加 mm 引用。
+Case 1：只读映射在父子间共享，不增加写权限。
+Case 2：可写映射在父子 PTE 中清除 `PTE_W` 并设置 COW 标记，页引用计数增加，父进程旧 TLB 项失效。
+Case 3：COW store fault 且旧物理页引用数大于 1 时，分配页面、复制 4 KiB 内容并替换当前映射。
+Case 4：COW 页引用数为 1 时，原地清除 COW 标记、恢复写权限并刷新 TLB，不复制页面。
+Case 5：缺页地址不在可写 VMA、PTE 无效或非 COW 时返回错误，用户进程沿异常退出路径处理。
+Case 6：分配或映射失败时回收本次新页面和目标地址空间已建立的映射，父进程已有数据和引用保持一致。
+Requirements：验证初始化数据、BSS、栈变量的父子写隔离；验证子进程退出后单引用页面可以直接恢复写权限；记录完整构建和 QEMU 用户程序输出，不把缺失的评分脚本描述成评分通过。

@@ -152,10 +152,26 @@ void exception_handler(struct trapframe *tf) {
         tf->epc += (instruction & 3) == 3 ? 4 : 2;
         break;
     }
+    case CAUSE_STORE_PAGE_FAULT:
+        if (!trap_in_kernel(tf) && current != NULL && current->mm != NULL &&
+            do_pgfault(current->mm, tf->cause, tf->tval) == 0)
+        {
+            break;
+        }
+        /* An unhandled user page fault follows the ordinary process exit path. */
+        print_trapframe(tf);
+        if (!trap_in_kernel(tf) && current != NULL)
+        {
+            do_exit(-E_INVAL);
+        }
+        else
+        {
+            panic("unhandled kernel store page fault");
+        }
+        break;
     default:
         print_trapframe(tf);
         // Invalid user accesses terminate only the offending process.
-        // COW store-page-fault recovery will be added by the copy/COW module.
         if (!trap_in_kernel(tf) && current != NULL) {
             do_exit(-E_INVAL);
         }
