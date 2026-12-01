@@ -100,6 +100,7 @@ static void copy_thread(struct proc_struct *proc, uintptr_t esp,
 static int load_icode(unsigned char *binary, size_t size);
 static int user_main(void *arg);
 //LAB4 alloc_proc 2411834
+//lab5 function2 2413603 update alloc_proc
 static struct proc_struct *
 alloc_proc(void)
 {
@@ -130,6 +131,7 @@ alloc_proc(void)
     return proc;
 }
 //LAB4 copy_mm 2411834
+//lab5 function3 2411834 update copy_mm
 static int
 copy_mm(uint32_t clone_flags, struct proc_struct *proc)
 {
@@ -194,6 +196,7 @@ copy_thread(struct proc_struct *proc, uintptr_t esp, struct trapframe *tf)
     proc->context.sp = (uintptr_t)proc->tf;
 }
 //LAB4 kernel_thread 2411834
+//lab5 function2 2413603 update kernel_thread
 int
 kernel_thread(int (*fn)(void *), void *arg, uint32_t clone_flags)
 {
@@ -213,6 +216,7 @@ kernel_thread(int (*fn)(void *), void *arg, uint32_t clone_flags)
     return do_fork(CLONE_VM | clone_flags, 0, &tf);
 }
 //LAB4 do_fork 2411834
+//lab5 function3 2411834 do_fork
 int
 do_fork(uint32_t clone_flags, uintptr_t stack, struct trapframe *tf)
 {
@@ -507,6 +511,7 @@ put_pgdir(struct mm_struct *mm)
     free_page(kva2page(mm->pgdir));
 }
 
+//lab5 function2 2413404 load_icode
 static int
 load_icode(unsigned char *binary, size_t size)
 {
@@ -650,6 +655,7 @@ failed:
     return ret;
 }
 
+//lab5 function2 2413404 do_execve
 int
 do_execve(const char *name, size_t len, unsigned char *binary, size_t size)
 {
@@ -733,7 +739,7 @@ int do_exit(int error_code)
     panic("zombie process resumed");
 }
 
-//lab5 function2 do_wait 2413603
+//lab5 function2 2413603 do_wait
 int do_wait(int pid, int *code_store)
 {
     if (pid < 0) {
@@ -786,12 +792,14 @@ int do_wait(int pid, int *code_store)
     }
 }
 
+//lab5 function4 2413603 do_yield
 int do_yield(void)
 {
     current->need_resched = 1;
     return 0;
 }
 
+//lab5 function4 2413603 do_kill
 int do_kill(int pid)
 {
     bool intr_flag;
@@ -832,6 +840,7 @@ int do_kill(int pid)
 #define KERNEL_EXECVE2(x, xstart, xsize) __KERNEL_EXECVE2(x, xstart, xsize)
 
 
+//lab5 function2 2413404 kernel_execve
 int
 kernel_execve(const char *name, unsigned char *binary, size_t size)
 {
@@ -849,6 +858,7 @@ kernel_execve(const char *name, unsigned char *binary, size_t size)
     return ret;
 }
 
+//lab5 function2 2413404 user_main
 static int
 user_main(void *arg)
 {
@@ -861,6 +871,7 @@ user_main(void *arg)
     panic("user_main: execve failed %d\n", ret);
 }
 
+//lab5 function2 2413404 init_main
 static int
 init_main(void *arg)
 {

@@ -382,7 +382,7 @@ copy_pte_permission(uintptr_t pte)
                              PTE_A | PTE_D | PTE_COW));
 }
 
-//lab5 function3: copy or share a user address range for fork.
+//lab5 function3 2411834 copy_range
 int
 copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end, bool share)
 {

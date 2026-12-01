@@ -272,6 +272,7 @@ mm_unmap(struct mm_struct *mm, uintptr_t addr, size_t len)
     return 0;
 }
 
+//lab5 function3 2411834 dup_mmap
 int
 dup_mmap(struct mm_struct *to, struct mm_struct *from)
 {
@@ -301,6 +302,7 @@ dup_mmap(struct mm_struct *to, struct mm_struct *from)
     return ret;
 }
 
+//lab5 challenge 2411834 COW page faults
 int
 do_pgfault(struct mm_struct *mm, uint32_t error_code, uintptr_t addr)
 {
@@ -385,6 +387,7 @@ bool copy_from_user(struct mm_struct *mm, void *dst, const void *src, size_t len
     return 1;
 }
 
+//lab5 challenge 2413603 COW-aware user writes
 bool copy_to_user(struct mm_struct *mm, void *dst, const void *src, size_t len)
 {
     if (!user_mem_check(mm, (uintptr_t)dst, len, 1))
