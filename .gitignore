@@ -7,8 +7,4 @@
 /code/cmake-build-*/
 /report/logs/
 /.stage1_verify.py
-/code/tools/inject.py
-/code/tools/test_lab5.c
-/code/tools/test_lab5.h
-/code/tools/grade.sh
 __pycache__/
