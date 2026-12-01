@@ -12,6 +12,7 @@
 #include <sync.h>
 #include <vmm.h>
 #include <riscv.h>
+#include <proc.h>
 
 // virtual address of physical page array
 struct Page *pages;
@@ -374,7 +375,64 @@ void exit_range(pde_t *pgdir, uintptr_t start, uintptr_t end)
 }
 
 
-//lab5 function3 YOUR CODE 
+static uint32_t
+copy_pte_permission(uintptr_t pte)
+{
+    return (uint32_t)(pte & (PTE_R | PTE_W | PTE_X | PTE_U | PTE_G |
+                             PTE_A | PTE_D | PTE_COW));
+}
+
+//lab5 function3: copy or share a user address range for fork.
+int
+copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end, bool share)
+{
+    assert(start % PGSIZE == 0 && end % PGSIZE == 0);
+    assert(USER_ACCESS(start, end));
+
+    for (uintptr_t va = start; va < end; va += PGSIZE)
+    {
+        pte_t *from_pte = get_pte(from, va, 0);
+        if (from_pte == NULL || !(*from_pte & PTE_V))
+        {
+            continue;
+        }
+
+        struct Page *page = pte2page(*from_pte);
+        uint32_t perm = copy_pte_permission(*from_pte);
+        if (share)
+        {
+            if (perm & (PTE_W | PTE_COW))
+            {
+                perm &= ~PTE_W;
+                perm |= PTE_COW;
+            }
+            if (page_insert(to, page, va, perm) != 0)
+            {
+                return -E_NO_MEM;
+            }
+            if (perm & PTE_COW)
+            {
+                *from_pte = (*from_pte & ~PTE_W) | PTE_COW;
+                tlb_invalidate(from, va);
+            }
+        }
+        else
+        {
+            struct Page *new_page = alloc_page();
+            if (new_page == NULL)
+            {
+                return -E_NO_MEM;
+            }
+            memcpy(page2kva(new_page), page2kva(page), PGSIZE);
+            if (page_insert(to, new_page, va, perm) != 0)
+            {
+                free_page(new_page);
+                return -E_NO_MEM;
+            }
+        }
+    }
+    return 0;
+}
 
 
 //LAB4 function1 2413603
@@ -624,4 +682,42 @@ static int get_pgtable_items(size_t left, size_t right, size_t start,
         return perm;
     }
     return 0;
+}
+
+void
+print_pgdir(void)
+{
+    pde_t *pgdir = (current != NULL) ? (pde_t *)KADDR(current->pgdir)
+                                     : boot_pgdir_va;
+    cprintf("-------------------- BEGIN --------------------\n");
+
+    for (size_t i = 0; i <= PDX1(USERTOP); i++)
+    {
+        pde_t pde1 = pgdir[i];
+        if (!(pde1 & PTE_V))
+        {
+            continue;
+        }
+        pte_t *pd0 = (pte_t *)KADDR(PDE_ADDR(pde1));
+        for (size_t j = 0; j < NPTEENTRY; j++)
+        {
+            pde_t pde0 = pd0[j];
+            if (!(pde0 & PTE_V))
+            {
+                continue;
+            }
+            pte_t *pt = (pte_t *)KADDR(PDE_ADDR(pde0));
+            for (size_t k = 0; k < NPTEENTRY; k++)
+            {
+                if (pt[k] & PTE_V)
+                {
+                    uintptr_t va = PGADDR(i, j, k, 0);
+                    cprintf("  [%08lx, %08lx) %s%s\n", va, va + PGSIZE,
+                            perm2str(pt[k] & PTE_USER),
+                            (pt[k] & PTE_COW) ? " cow" : "");
+                }
+            }
+        }
+    }
+    cprintf("-------------------- END --------------------\n");
 }

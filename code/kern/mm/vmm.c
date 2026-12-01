@@ -37,6 +37,8 @@
 static void check_vmm(void);
 static void check_vma_struct(void);
 
+volatile unsigned int pgfault_num = 0;
+
 // mm_create -  alloc a mm_struct & initialize it.
 struct mm_struct *
 mm_create(void)
@@ -202,7 +204,157 @@ out:
     return ret;
 }
 
-//lab5 function3 YOUR CODE 
+static uint32_t
+vma_pte_permission(struct vma_struct *vma)
+{
+    uint32_t perm = PTE_U;
+    if (vma->vm_flags & VM_READ)
+    {
+        perm |= PTE_R;
+    }
+    if (vma->vm_flags & VM_WRITE)
+    {
+        perm |= PTE_R | PTE_W;
+    }
+    if (vma->vm_flags & VM_EXEC)
+    {
+        perm |= PTE_X;
+    }
+    return perm;
+}
+
+int
+mm_unmap(struct mm_struct *mm, uintptr_t addr, size_t len)
+{
+    if (mm == NULL || len == 0)
+    {
+        return -E_INVAL;
+    }
+    if (addr + len < addr)
+    {
+        return -E_INVAL;
+    }
+    uintptr_t start = ROUNDDOWN(addr, PGSIZE);
+    uintptr_t end = ROUNDUP(addr + len, PGSIZE);
+    if (end < addr || !USER_ACCESS(start, end))
+    {
+        return -E_INVAL;
+    }
+
+    list_entry_t *list = &mm->mmap_list;
+    for (list_entry_t *le = list_next(list); le != list; le = list_next(le))
+    {
+        struct vma_struct *vma = le2vma(le, list_link);
+        if (vma->vm_end > start && vma->vm_start < end &&
+            (vma->vm_start < start || vma->vm_end > end))
+        {
+            return -E_INVAL;
+        }
+    }
+
+    unmap_range(mm->pgdir, start, end);
+    list_entry_t *le = list_next(list);
+    while (le != list)
+    {
+        list_entry_t *next = list_next(le);
+        struct vma_struct *vma = le2vma(le, list_link);
+        if (vma->vm_end <= start || vma->vm_start >= end)
+        {
+            le = next;
+            continue;
+        }
+        list_del(le);
+        kfree(vma);
+        mm->map_count--;
+        le = next;
+    }
+    mm->mmap_cache = NULL;
+    return 0;
+}
+
+int
+dup_mmap(struct mm_struct *to, struct mm_struct *from)
+{
+    assert(to != NULL && from != NULL);
+    int ret = 0;
+    lock_mm(from);
+    list_entry_t *list = &from->mmap_list, *le = list;
+    while ((le = list_next(le)) != list)
+    {
+        struct vma_struct *vma = le2vma(le, list_link);
+        struct vma_struct *new_vma =
+            vma_create(vma->vm_start, vma->vm_end, vma->vm_flags);
+        if (new_vma == NULL)
+        {
+            ret = -E_NO_MEM;
+            break;
+        }
+        insert_vma_struct(to, new_vma);
+        ret = copy_range(to->pgdir, from->pgdir, vma->vm_start,
+                         vma->vm_end, 1);
+        if (ret != 0)
+        {
+            break;
+        }
+    }
+    unlock_mm(from);
+    return ret;
+}
+
+int
+do_pgfault(struct mm_struct *mm, uint32_t error_code, uintptr_t addr)
+{
+    pgfault_num++;
+    if (mm == NULL || !USER_ACCESS(addr, addr + 1))
+    {
+        return -E_INVAL;
+    }
+
+    struct vma_struct *vma = find_vma(mm, addr);
+    if (vma == NULL || addr < vma->vm_start)
+    {
+        return -E_INVAL;
+    }
+
+    pte_t *ptep = get_pte(mm->pgdir, addr, 0);
+    if (ptep != NULL && (*ptep & PTE_V))
+    {
+        if (error_code == CAUSE_STORE_PAGE_FAULT &&
+            (*ptep & PTE_COW) && (vma->vm_flags & VM_WRITE))
+        {
+            struct Page *old_page = pte2page(*ptep);
+            struct Page *new_page = alloc_page();
+            if (new_page == NULL)
+            {
+                return -E_NO_MEM;
+            }
+            memcpy(page2kva(new_page), page2kva(old_page), PGSIZE);
+            uint32_t perm = vma_pte_permission(vma);
+            if (page_insert(mm->pgdir, new_page, addr, perm) != 0)
+            {
+                free_page(new_page);
+                return -E_NO_MEM;
+            }
+            return 0;
+        }
+        return -E_INVAL;
+    }
+
+    if (error_code == CAUSE_STORE_PAGE_FAULT &&
+        !(vma->vm_flags & VM_WRITE))
+    {
+        return -E_INVAL;
+    }
+
+    struct Page *page = pgdir_alloc_page(mm->pgdir, addr,
+                                         vma_pte_permission(vma));
+    if (page == NULL)
+    {
+        return -E_NO_MEM;
+    }
+    memset(page2kva(page), 0, PGSIZE);
+    return 0;
+}
 
 
 
@@ -332,6 +484,14 @@ bool user_mem_check(struct mm_struct *mm, uintptr_t addr, size_t len, bool write
 {
     if (mm != NULL)
     {
+        if (addr + len < addr)
+        {
+            return 0;
+        }
+        if (len == 0)
+        {
+            return 1;
+        }
         if (!USER_ACCESS(addr, addr + len))
         {
             return 0;

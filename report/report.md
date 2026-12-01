@@ -6,17 +6,17 @@
 |------|------|
 | **实验名称** | Lab5：用户程序 |
 | **小组成员** | 2413603-常侯鑫、2411834-张岩、2413404-邓耀飞 |
-| **完成日期** | 实验进行中 |
+| **完成日期** | 2026-12-01 |
 
 ### 小组分工
 
 | 成员 | 负责的练习/模块 |
 |------|----------------|
-| 2413603-常侯鑫 | 前置迁入、系统调用入口与分发、exit/wait/yield/kill；参与 COW 写入安全检查与 Dirty COW 分析 |
-| 2411834-张岩 | 用户程序加载与首次运行、预加载思考题、双重 GDB 调试；参与 COW 用户测试 |
-| 2413404-邓耀飞 | 用户进程复制、COW 核心实现与状态转换、最终集成 |
+| 2413603-常侯鑫 | 前置迁入、系统调用入口与分发、exit/wait/yield/kill；COW 写入安全检查与 Dirty COW 分析 |
+| 2411834-张岩 | 普通 fork 与地址空间复制；COW 核心实现、状态转换与集成验证 |
+| 2413404-邓耀飞 | 用户程序加载与首次进入 U 态、双重 GDB 调试、截图与演示准备 |
 
-报告由各成员补充自己负责模块的实现、实际 Prompt、问题解决和测试记录；本报告当前记录已完成的前置迁入及第一阶段工作，其余模块在集成后补充。
+报告由各成员补充自己负责模块的实现、实际 Prompt、问题解决和测试记录。当前版本已记录前置迁入、系统调用、进程复制、COW 和基本 Lab5 集成验证。
 
 ## 一、实验目的
 
@@ -27,10 +27,10 @@
 | 成员 | AI 编程工具 | 底层模型 | 备注 |
 |------|------------|---------|------|
 | 2413603-常侯鑫 | Codex | GPT-6.1 Sol | 前置迁入、系统调用与进程生命周期 |
-| 2411834-张岩 | Codex | DeepSeek V4 Flash | 用户程序加载、首次进入用户态、双重 GDB 与演示 |
-| 2413404-邓耀飞 | Codex | GPT-6 | 用户进程复制与 COW、最终集成 |
+| 2411834-张岩 | Codex | DeepSeek V4 Flash | fork、地址空间复制、COW 与集成验证 |
+| 2413404-邓耀飞 | Codex | GPT-6 | 用户程序加载、首次进入 U 态与双重 GDB |
 
-前置目标编译使用 WSL GNU/Linux、GNU Make 和课程 RISC-V 工具环境。最终集成的工具版本将在集成测试后记录。
+实现与验证使用 WSL GNU/Linux、GNU Make、`riscv64-unknown-elf-gcc` 和 QEMU 4.1.1。用户程序测试通过 `make build-<程序名>` 构造对应测试镜像，再启动 QEMU 检查串口输出。
 
 ## 三、实验整体逻辑分析
 
@@ -85,17 +85,128 @@ RESTORE_ALL 配合 Lab5 提供的 SAVE_ALL：根据保存的 SPP 判断返回特
 
 #### 当前验证状态
 
-三个阶段对象均通过课程 RISC-V 工具链强制重编译。另在临时副本中使用课程 Lab5 测试入口验证系统调用与进程控制，`Process Create`、`Syscall` 和 `Process Control` 均通过。临时副本为适配尚未合并的用户程序启动、`do_execve()` 和 `print_pgdir()` 增加了测试专用桩；本仓库没有加入这些桩或临时测试脚本。该验证不代表完整内核集成、用户程序运行或整套评分通过。
+本阶段三个对象当时已在临时副本中通过课程 RISC-V 工具链强制重编译，`Process Create`、`Syscall` 和 `Process Control` 均通过。该阶段未声称完整用户态链路可用。后续张岩集成完成后，`init_main()`、ELF 装载、用户态返回和页表输出均已形成正式实现，联合验证结果见下文。
+
+### 功能模块二：普通 fork 与地址空间复制
+
+**负责人：** 2411834-张岩
+
+#### 模块功能描述
+
+普通用户 `fork()` 通过 `do_fork(0, current->tf->gpr.sp, current->tf)` 进入 `copy_mm()`。当未设置 `CLONE_VM` 且当前进程拥有用户 mm 时，`copy_mm()` 新建 `mm_struct`，建立新的 Sv39 页表根，逐项复制 VMA，并把子进程页表根物理地址写入 `proc->pgdir`。设置 `CLONE_VM` 时只增加原 mm 的引用计数并共享页表，保持内核线程和线程式创建的原有语义。
+
+`dup_mmap()` 在父进程 mm 锁内遍历 VMA，为新 mm 创建同范围、同权限的 VMA，再调用 `copy_range()` 复制有效映射。`copy_range()` 保留两条路径：
+
+- `share == false`：分配新物理页并复制整页内容，属于普通物理深拷贝。
+- `share == true`：映射同一物理页并增加引用计数，用于后续 COW 集成。
+
+`copy_thread()` 把父进程 trapframe 复制到子进程内核栈顶，将子进程 `a0` 清零，并把首次调度入口设为 `forkret`。因此子进程能够从父进程相同的用户 PC 返回，但系统调用返回值是 0。
+
+#### 最终提示词
+
+普通复制阶段的需求、依赖、保证和验收条件见 [prompt.md](prompt.md) 的“张岩：普通 fork 与地址空间复制”。
+
+#### 错误清理与地址空间状态
+
+新 mm 只在全部 VMA 和映射建立完成后挂到子进程。中途失败时，`exit_mmap()` 释放已复制的页和页表，再释放页表根和 mm；内核栈与 PCB 由 `do_fork()` 的回滚标签分别释放。`CLONE_VM` 路径不额外分配 mm 或页表根，避免共享路径产生伪释放。
+
+### 功能模块三：COW、状态转换与集成验证
+
+**负责人：** 2411834-张岩
+
+#### COW 页表协议
+
+在 Sv39 PTE 的软件保留位中定义 `PTE_COW`。fork 时对原本可写且属于用户空间的页同时修改父子 PTE：
+
+- 清除父、子 PTE 的 `PTE_W`。
+- 在父、子 PTE 上设置 `PTE_COW`。
+- 保留 `PTE_R`、`PTE_X`、`PTE_U` 以及访问位和脏位。
+- 增加物理页引用计数，父子 mm 使用各自页表但指向同一物理页。
+
+只读代码页没有写权限，不需要复制，fork 后继续共享。若一页此前已经是 COW 页，再次 fork 时继续传播 `PTE_COW`，不会错误恢复写权限。
+
+#### 写故障处理
+
+`trap.c` 将 load/store page fault 交给 `do_pgfault()`。若故障地址所在的 PTE 有效且带 `PTE_COW`，并且对应 VMA 允许写，则：
+
+1. 分配一个新物理页。
+2. 从旧共享页复制整页数据。
+3. 用 VMA 的读写执行权限重新建立当前进程映射。
+4. 通过 `page_insert()` 撤销旧页引用，引用计数减到 0 时回收旧页。
+5. 刷新对应虚拟地址的 TLB，重新执行触发故障的写指令。
+
+若页尚未建立映射，则根据 VMA 权限分配零页。非法地址、只读 VMA 写入或不属于任何 VMA 的缺页返回失败，由用户异常路径终止当前进程。由于 `copy_to_user()` 会在 S 态代替用户写入，Trap 分发不要求故障必须来自 U 态；父进程 `waitpid()` 写回 `&code` 时也能正确完成 COW。
+
+#### 状态转换与资源回收
+
+- fork 前：父进程拥有独立 mm，页为可写状态。
+- fork 后：父子进程各自拥有 mm 和页表根，可写页变为只读共享 COW 页。
+- 首次写入后：写方获得私有可写页，非写方保持原页。
+- 子进程退出后：`do_exit()` 先切回内核页表，再释放最后一个 mm 引用对应的用户页，进程进入 `PROC_ZOMBIE`。
+- 父进程 wait 后：退出码复制给父进程，zombie 的 PCB、哈希链表、进程树关系和内核栈被释放。
+- init 完成回收后：挂起子进程全部移除；`initproc` 不再持有子进程指针，`nr_process` 回到 idle 与 init 两个核心进程。
+
+集成阶段还补齐了缺失的用户程序启动链路，包括 `load_icode()`、`do_execve()`、`kernel_execve()`、`user_main()` 和 `init_main()`。这些代码是让 fork 与 COW 能在真实用户程序中验证的必要集成依赖；正式分工中的用户程序首次进入 U 态仍归邓耀飞负责，本报告不将其计入张岩的核心模块。
+
+#### 最终提示词
+
+COW 阶段的需求、依赖、保证和验收条件见 [prompt.md](prompt.md) 的“张岩：COW 实现、状态转换与集成验证”。
+
+#### 集成中发现并修正的问题
+
+- `copy_range()` 初次实现时权限掩码遗漏 `PTE_W`，导致 fork 后页变为只读却没有设置 COW；第一次子进程写入被当作非法保护错误。修正后权限掩码保留写位，再由共享逻辑撤销写权限并设置 COW。
+- `kmalloc.c` 调用 `kva2page()` 时使用整数参数，触发 RISC-V 64 位工具链的整数到指针转换错误；显式转为 `void *` 后通过。
+- `kernel_execve()` 完成 ELF 装载后仍需通过 `forkrets(current->tf)` 离开内核线程并返回新用户现场，不能把普通函数返回当作 exec 成功。
+- init 回收结束断言最初错误地假设进程链表中只有 init；实际空闲进程也在全局链表内。改为验证 init 位于表头、idle 位于表尾、`nr_process == 2`，从而同时检查进程树和全局链表无泄漏。
 
 ## 五、测试与验证
 
-2026-11-26 在 `code/` 目录执行：
+2026-12-01 在 `code/` 目录执行全量重编译：
 
 ```bash
-make -B -j2 obj/kern/process/proc.o obj/kern/trap/trap.o obj/kern/syscall/syscall.o
+make -B -j2
 ```
 
-三个目标文件强制重编译通过；`proc.c` 有 `init_main()` 尚未定义的预期警告，待用户程序启动模块实现。临时测试副本的课程测试输出包含 `[Test Process Create] PASS`、`[Test Syscall] PASS` 和 `[Test Process Control] PASS`。当前未进行完整链接、用户态程序运行、COW 测试或整套评分，也未引用不存在的截图。
+内核和全部用户程序成功生成。除 `testbss.c` 故意越界写产生的编译期数组边界警告外，没有未定义符号或链接错误。
+
+用户程序通过 Makefile 的测试目标构造，例如：
+
+```bash
+make build-cowtest
+qemu-system-riscv64 -machine virt -nographic -bios default \
+  -device loader,file=bin/ucore.img,addr=0x80200000
+```
+
+集成测试覆盖以下程序：
+
+| 测试 | 验证内容 | 实际结果 |
+|------|----------|----------|
+| `badsegment` | 用户异常终止及 init 回收 | 用户 panic 后完成回收，输出 `init check memory pass.` |
+| `divzero` | 除零语义与异常路径 | 程序运行完成并完成 init 回收 |
+| `softint` | RISC-V 下无软件中断时的退出路径 | 输出 `all user-mode processes have quit.` |
+| `faultread` / `faultreadkernel` | 非法用户地址和内核地址访问 | 当前进程退出，无内核崩溃 |
+| `hello` | ELF 装载、用户栈、首次 U 态和 `ecall` | 输出 `hello pass.` |
+| `testbss` | 4 MiB BSS 清零、读写及越界保护 | 输出 `testbss may pass.`，随后非法写仅终止用户进程 |
+| `pgdir` | 用户页表输出路径 | 输出 `pgdir pass.` |
+| `yield` | 主动让出 CPU 和现场恢复 | 输出 `yield pass.` |
+| `badarg` | `waitpid` 非法 PID/退出码指针 | 输出 `badarg pass.` |
+| `exit` | fork、退出码、wait 和僵尸回收 | 输出 `waitpid 3 ok.` 与 `exit pass.` |
+| `spin` | 杀死运行中的子进程 | 输出 `spin may pass.` |
+| `forktest` | 连续创建并等待 32 个子进程 | 输出子进程 31 至 0、`forktest pass.` |
+| `cowtest` | 全局/栈数据隔离及二次 fork | 输出 `cowtest pass.` |
+
+`cowtest` 先在父进程设置 `shared_data` 和栈变量，fork 后子进程修改两者并再次 fork；孙进程观察到子进程修改后的值，子进程等待孙进程后仍保持自己的值，父进程最终仍观察到 fork 前原值。这验证了 COW 不只是“写不崩溃”，还保证地址空间隔离和连续 fork 的 COW 标记传播。
+
+所有场景结束后均检查 init 输出：
+
+```text
+all user-mode processes have quit.
+init check memory pass.
+```
+
+课程 `tools/grade.sh` 在当前 WSL/QEMU/GDB 组合下启动 `-S` 后未收集到串口日志，因此没有用其得分代替上述验证。测试改为使用相同镜像和 QEMU 参数直接运行，并以程序目标输出、用户 panic 约束及 init 回收输出作为判据。
+
+当前工具链还会把 `divzero.c` 中由全局常量零参与的 `1 / zero` 按 C 未定义行为优化，输出 `value is 0.`；旧版评分规则期望 RISC-V 运行时除法结果 `-1`。该差异来自用户程序编译优化，不影响本次 fork、页表和 COW 验证。
 
 ## 六、实验总结与收获
 
@@ -103,6 +214,10 @@ make -B -j2 obj/kern/process/proc.o obj/kern/trap/trap.o obj/kern/syscall/syscal
 
 用户态程序需要独立的地址空间语义、受控系统调用和用户/内核栈切换，不能直接沿用纯内核线程假设。更完整的文件系统加载、多核同步等内容不属于当前迁入阶段的实现。
 
+进程复制不能只复制 VMA 结构：页表根、PTE 权限、物理页引用计数和 TLB 必须保持一致，否则会出现父子进程互相覆盖、重复释放或写入旧映射。COW 将“隔离”和“共享”拆成两个状态，只有在写故障发生时才付出物理页复制成本；正确处理父进程和子进程两侧的 PTE、以及 S 态代写用户内存，是保证语义和回收安全的关键。
+
 ### AI 协作开发的经验
 
 跨实验复用需要核对数据结构、符号导出及特权级变化，逐函数迁入并编译检查可以及时发现接口差异。
+
+涉及页表与资源所有权的改动不能只看编译结果。应同时验证正常 fork、连续 fork、内核代写用户栈、异常退出和 wait 回收，并检查进程树数量与页表引用关系。保留普通深拷贝路径也有助于区分 COW 故障与基础地址空间复制错误。

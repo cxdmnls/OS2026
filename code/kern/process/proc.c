@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <assert.h>
 #include <unistd.h>
+#include <riscv.h>
 
 /* ------------- process/thread mechanism design&implementation -------------
 (an simplified Linux process/thread mechanism )
@@ -92,6 +93,12 @@ static void put_kstack(struct proc_struct *proc);
 static void hash_proc(struct proc_struct *proc);
 static int get_pid(void);
 static void set_links(struct proc_struct *proc);
+static int setup_pgdir(struct mm_struct *mm);
+static void put_pgdir(struct mm_struct *mm);
+static void copy_thread(struct proc_struct *proc, uintptr_t esp,
+                        struct trapframe *tf);
+static int load_icode(unsigned char *binary, size_t size);
+static int user_main(void *arg);
 //LAB4 alloc_proc 2411834
 static struct proc_struct *
 alloc_proc(void)
@@ -126,9 +133,49 @@ alloc_proc(void)
 static int
 copy_mm(uint32_t clone_flags, struct proc_struct *proc)
 {
-    (void)clone_flags;
-    assert(current->mm == NULL);
-    proc->mm = NULL;
+    if (clone_flags & CLONE_VM)
+    {
+        proc->mm = current->mm;
+        if (proc->mm != NULL)
+        {
+            mm_count_inc(proc->mm);
+        }
+        proc->pgdir = current->pgdir;
+        return 0;
+    }
+
+    if (current->mm == NULL)
+    {
+        proc->mm = NULL;
+        proc->pgdir = boot_pgdir_pa;
+        return 0;
+    }
+
+    struct mm_struct *mm = mm_create();
+    if (mm == NULL)
+    {
+        return -E_NO_MEM;
+    }
+    if (setup_pgdir(mm) != 0)
+    {
+        mm_destroy(mm);
+        return -E_NO_MEM;
+    }
+
+    set_mm_count(mm, 1);
+    int ret = dup_mmap(mm, current->mm);
+    set_mm_count(mm, 0);
+    if (ret != 0)
+    {
+        exit_mmap(mm);
+        put_pgdir(mm);
+        mm_destroy(mm);
+        return ret;
+    }
+
+    set_mm_count(mm, 1);
+    proc->mm = mm;
+    proc->pgdir = PADDR(mm->pgdir);
     return 0;
 }
 //LAB4 copy_thread 2411834
@@ -276,9 +323,6 @@ proc_run(struct proc_struct *proc) {
     }
 }
 
-//lab5 function2 YOUR CODE update alloc_proc
-
-
 // set_proc_name - set the name of proc
 char *
 set_proc_name(struct proc_struct *proc, const char *name)
@@ -420,9 +464,6 @@ find_proc(int pid)
     return NULL;
 }
 
-//lab5 function2 YOUR CODE update kernel_thread
-
-
 // setup_kstack - alloc pages with size KSTACKPAGE as process kernel stack
 static int
 setup_kstack(struct proc_struct *proc)
@@ -466,14 +507,174 @@ put_pgdir(struct mm_struct *mm)
     free_page(kva2page(mm->pgdir));
 }
 
-//lab5 function3 YOUR CODE update copy_mm
+static int
+load_icode(unsigned char *binary, size_t size)
+{
+    if (binary == NULL || size < sizeof(struct elfhdr))
+    {
+        return -E_INVAL;
+    }
 
+    struct elfhdr *elf = (struct elfhdr *)binary;
+    if (elf->e_magic != ELF_MAGIC || elf->e_machine != 243 ||
+        elf->e_phentsize != sizeof(struct proghdr) ||
+        elf->e_phoff > size ||
+        elf->e_phnum > (size - elf->e_phoff) / sizeof(struct proghdr))
+    {
+        return -E_INVAL;
+    }
+    if (elf->e_entry < USERBASE || elf->e_entry >= USERTOP)
+    {
+        return -E_INVAL;
+    }
 
+    struct mm_struct *mm = mm_create();
+    if (mm == NULL)
+    {
+        return -E_NO_MEM;
+    }
+    if (setup_pgdir(mm) != 0)
+    {
+        mm_destroy(mm);
+        return -E_NO_MEM;
+    }
 
-//lab5 function2 YOUR CODE
+    int ret = -E_INVAL;
+    struct proghdr *ph = (struct proghdr *)(binary + elf->e_phoff);
+    for (uint32_t i = 0; i < elf->e_phnum; i++, ph++)
+    {
+        if (ph->p_type != ELF_PT_LOAD || ph->p_memsz == 0)
+        {
+            continue;
+        }
+        if (ph->p_filesz > ph->p_memsz || ph->p_offset > size ||
+            ph->p_filesz > size - ph->p_offset ||
+            ph->p_va < USERBASE || ph->p_memsz > USERTOP - ph->p_va)
+        {
+            ret = -E_INVAL_ELF;
+            goto failed;
+        }
 
+        uint32_t vm_flags = 0;
+        uint32_t perm = PTE_U;
+        if (ph->p_flags & ELF_PF_R)
+        {
+            vm_flags |= VM_READ;
+            perm |= PTE_R;
+        }
+        if (ph->p_flags & ELF_PF_W)
+        {
+            vm_flags |= VM_WRITE;
+            perm |= PTE_R | PTE_W;
+        }
+        if (ph->p_flags & ELF_PF_X)
+        {
+            vm_flags |= VM_EXEC;
+            perm |= PTE_X;
+        }
+        if (vm_flags == 0)
+        {
+            vm_flags = VM_READ;
+            perm |= PTE_R;
+        }
 
-//lab5 function3 YOUR CODE
+        uintptr_t start = ROUNDDOWN(ph->p_va, PGSIZE);
+        uintptr_t end = ROUNDUP(ph->p_va + ph->p_memsz, PGSIZE);
+        if (end < ph->p_va || !USER_ACCESS(start, end) ||
+            mm_map(mm, start, end - start, vm_flags, NULL) != 0)
+        {
+            ret = -E_INVAL_ELF;
+            goto failed;
+        }
+
+        for (uintptr_t va = start; va < end; va += PGSIZE)
+        {
+            struct Page *page = pgdir_alloc_page(mm->pgdir, va, perm);
+            if (page == NULL)
+            {
+                ret = -E_NO_MEM;
+                goto failed;
+            }
+            memset(page2kva(page), 0, PGSIZE);
+
+            uintptr_t segment_addr = ph->p_va;
+            if (segment_addr < va)
+            {
+                segment_addr = va;
+            }
+            size_t segment_offset = segment_addr - ph->p_va;
+            if (segment_offset < ph->p_filesz)
+            {
+                size_t page_offset = segment_addr - va;
+                size_t copy_len = PGSIZE - page_offset;
+                if (copy_len > ph->p_filesz - segment_offset)
+                {
+                    copy_len = ph->p_filesz - segment_offset;
+                }
+                memcpy((char *)page2kva(page) + page_offset,
+                       binary + ph->p_offset + segment_offset, copy_len);
+            }
+        }
+    }
+
+    uintptr_t stack_start = USTACKTOP - USTACKSIZE;
+    if (mm_map(mm, stack_start, USTACKSIZE,
+               VM_READ | VM_WRITE | VM_STACK, NULL) != 0 ||
+        pgdir_alloc_page(mm->pgdir, USTACKTOP - PGSIZE,
+                         PTE_U | PTE_R | PTE_W) == NULL)
+    {
+        ret = -E_NO_MEM;
+        goto failed;
+    }
+
+    current->mm = mm;
+    current->pgdir = PADDR(mm->pgdir);
+    set_mm_count(mm, 1);
+    write_csr(satp, ((uintptr_t)SATP_MODE_SV39 << 60) |
+                   (current->pgdir >> RISCV_PGSHIFT));
+    flush_tlb();
+
+    struct trapframe *tf = current->tf;
+    memset(tf, 0, sizeof(struct trapframe));
+    tf->epc = elf->e_entry;
+    tf->status = read_csr(sstatus);
+    tf->status &= ~(SSTATUS_SPP | SSTATUS_SIE);
+    tf->status |= SSTATUS_SPIE;
+    tf->gpr.sp = USTACKTOP;
+    return 0;
+
+failed:
+    exit_mmap(mm);
+    put_pgdir(mm);
+    mm_destroy(mm);
+    return ret;
+}
+
+int
+do_execve(const char *name, size_t len, unsigned char *binary, size_t size)
+{
+    if (name == NULL || binary == NULL || len == 0 ||
+        len > PROC_NAME_LEN)
+    {
+        return -E_INVAL;
+    }
+
+    struct mm_struct *old_mm = current->mm;
+    int ret = load_icode(binary, size);
+    if (ret != 0)
+    {
+        return ret;
+    }
+
+    set_proc_name(current, name);
+    if (old_mm != NULL && mm_count_dec(old_mm) == 0)
+    {
+        exit_mmap(old_mm);
+        put_pgdir(old_mm);
+        mm_destroy(old_mm);
+    }
+    return 0;
+}
 
 
 //lab5 function4 2413603
@@ -631,7 +832,74 @@ int do_kill(int pid)
 #define KERNEL_EXECVE2(x, xstart, xsize) __KERNEL_EXECVE2(x, xstart, xsize)
 
 
-//lab5 function2 YOUR CODE
+int
+kernel_execve(const char *name, unsigned char *binary, size_t size)
+{
+    if (name == NULL)
+    {
+        return -E_INVAL;
+    }
+    int ret = do_execve(name, strlen(name), binary, size);
+    if (ret == 0)
+    {
+        // The trapframe now describes the user entry point. Leave the kernel
+        // thread through the normal trap-restore path.
+        forkrets(current->tf);
+    }
+    return ret;
+}
+
+static int
+user_main(void *arg)
+{
+    int ret;
+#ifdef TEST
+    ret = KERNEL_EXECVE2(TEST, TESTSTART, TESTSIZE);
+#else
+    ret = KERNEL_EXECVE(hello);
+#endif
+    panic("user_main: execve failed %d\n", ret);
+}
+
+static int
+init_main(void *arg)
+{
+    cprintf("this initproc, pid = %d, name = \"%s\"\n",
+            current->pid, get_proc_name(current));
+    cprintf("To U: \"%s\".\n", (const char *)arg);
+
+    int pid = kernel_thread(user_main, arg, 0);
+    if (pid <= 0)
+    {
+        panic("create user_main failed.\n");
+    }
+
+    for (;;)
+    {
+        int ret = do_wait(0, NULL);
+        if (ret == -E_BAD_PROC)
+        {
+            break;
+        }
+        if (ret != 0)
+        {
+            panic("init wait failed: %d\n", ret);
+        }
+    }
+
+    cprintf("all user-mode processes have quit.\n");
+    assert(initproc->cptr == NULL);
+    assert(initproc->yptr == NULL && initproc->optr == NULL);
+    assert(nr_process == 2);
+    assert(list_next(&proc_list) == &initproc->list_link);
+    assert(list_prev(&proc_list) == &idleproc->list_link);
+    cprintf("init check memory pass.\n");
+    cprintf("To U: \"en.., Bye, Bye. :)\"\n");
+    for (;;)
+    {
+        schedule();
+    }
+}
 
 
 
