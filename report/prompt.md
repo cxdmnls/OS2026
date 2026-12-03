@@ -60,6 +60,33 @@ Case 3：kill 对无效 PID 或禁止终止的进程返回错误；对有效目�
 Case 4：yield 设置重调度请求；用户异常退出通过进程退出路径清理。
 Requirements：不修改队友负责的 ELF 加载、地址空间复制和 COW 实现；不加入未实际运行的测试或结果；临时验证桩与脚本不得提交；不执行 git commit 或 push。
 
+## 邓耀飞：用户程序加载与双重 GDB
+
+[PROMPT]
+
+检查 Lab5 的用户程序启动链路，从 `init_main()`、`user_main()` 跟到 `load_icode()` 和 `forkrets()`。结合 Makefile 说明内嵌 ELF 何时随内核进入物理内存，以及何时被映射到进程的用户地址空间。用 `hello` 构建测试镜像，在 WSL 的 QEMU 4.1.1 上分别调试 uCore 和 QEMU，记录首次进入 U 态以及 `getpid()` 从 `ecall` 到 `sret` 的现场，整理可复现的演示命令和截图位置。
+
+[RELY]
+
+- Makefile 将用户 ELF 嵌入内核，`obj/__user_hello.out` 和 `bin/kernel` 分别提供用户程序与内核符号。
+- `load_icode()` 设置 trapframe 的 `epc`、用户 `sp` 和 `sstatus`，`forkrets()` 通过公共 Trap 返回路径恢复它们。
+- WSL 中用 `gdb-multiarch` 连接 QEMU 远程调试端口，用宿主 `gdb` 调试带符号的 QEMU 4.1.1。
+
+[GUARANTEE]
+
+- 启动过程与调试结果以当前分支的源码、反汇编和实际断点输出为准。
+- 源码学号标记与小组分工一致，保留前序实验已有的归属标记。
+
+[SPECIFICATION]
+
+Pre-Condition：Lab5 已集成，`make build-hello` 能生成内核镜像与用户 ELF。
+Post-Condition：能复现首次进入用户态和 `getpid()` 的完整往返，报告记录两个 GDB 观察到的现象。
+Case 1：在装载后核对 ELF 入口、用户栈顶和 `SPP`，跟踪 `sret` 到 `_start`。
+Case 2：在用户 `ecall` 前核对 `a0 = SYS_getpid`，在 QEMU 异常处理函数处核对 U 态异常号。
+Case 3：在内核分发后核对返回地址和返回值，命中 QEMU 的 `helper_sret()`，确认返回到 `ecall` 后一条指令。
+
+Requirements：使用实际调试输出验证，截图由演示者完成。
+
 ## 张岩：普通 fork 与地址空间复制
 
 以下是普通用户进程复制阶段的实现要求与边界。

@@ -94,6 +94,28 @@ Trap 入口、调用号分发与返回值约定见 [prompt.md](prompt.md) 的“
 
 常用操作系统通常在 `exec` 时通过文件系统打开可执行文件，并可在进程访问相应虚拟页时按需读入。Lab5 把 ELF 嵌入内核镜像，使用户进程能够在尚未依赖文件系统的阶段运行。
 
+#### 最终提示词
+
+ELF 装载、用户态返回现场与双重 GDB 的调试要求见 [prompt.md](prompt.md) 的“邓耀飞：用户程序加载与双重 GDB”。
+
+#### 双重 GDB 调试
+
+使用 QEMU 4.1.1 运行 `hello` 镜像。宿主 GDB 启动 QEMU 并断在模拟器的 RISC-V 指令处理函数，客户机 GDB 通过 QEMU 的远程调试端口加载 `bin/kernel` 和用户 ELF 的符号，观察 uCore 与 `hello` 的执行现场。
+
+ELF 装载完成后，trapframe 的 `epc` 为 `0x800020`，用户 `sp` 为 `0x80000000`，`SPP` 为 0。内核恢复现场后执行 `sret`，接下来在用户 ELF 入口 `_start` 停住，验证首次进入 U 态。
+
+![恢复用户栈和入口地址后执行 sret，首次到达用户入口 _start](images/09-gdb-first-user.png)
+
+随后跟踪 `hello` 调用 `getpid()`。客户机 GDB 在 `ecall` 前观察到 `a0 = 18`。继续执行后，宿主 GDB 命中 QEMU 的 `helper_raise_exception()`，此时异常号为 8，`env->priv = 0`。QEMU 将异常交给 S 态处理，uCore 把保存的 `epc` 从 `0x8000a2` 加 4，再在 `syscall()` 中分发请求。
+
+![用户 getpid 执行 ecall，宿主 GDB 命中 QEMU 的异常处理函数](images/10-gdb-ecall.png)
+
+返回前，客户机 GDB 在 `__trapret` 的 `sret` 指令处观察到 `sepc = 0x8000a6`、`a0 = 2`。恢复执行后，宿主 GDB 命中 `helper_sret()`，其 `env->priv` 为 1。QEMU 根据 `SPP` 恢复 U 态，并将执行位置设为 `sepc`。客户机 GDB 随后在 `0x8000a6` 停住，`a0` 仍为 `hello` 的 PID 2。
+
+![QEMU 执行 sret，返回到 ecall 下一条指令并保留 getpid 返回值](images/11-gdb-sret.png)
+
+QEMU 的 TCG 翻译阶段在 `target/riscv/insn_trans/trans_privileged.inc.c` 中识别 `ecall` 和 `sret`。`trans_ecall()` 生成异常处理路径，`trans_sret()` 生成对 `helper_sret()` 的调用。运行翻译后的代码时，宿主 GDB 才会命中上述处理函数。
+
 ### 功能模块三：普通 fork 与地址空间复制
 
 **负责人：** 2411834-张岩
