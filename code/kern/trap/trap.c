@@ -96,7 +96,7 @@ void print_regs(struct pushregs *gpr)
 
 extern struct mm_struct *check_mm_struct;
 
-//lab6 function1-2 YOUR CODE update interrupt_handler
+//lab6 function1-2 2413603 update interrupt_handler
 //lab3 function2 2413603
 void interrupt_handler(struct trapframe *tf) {
     uintptr_t interrupt = tf->cause & ~((uintptr_t)1 << (sizeof(uintptr_t) * 8 - 1));
@@ -110,12 +110,11 @@ void interrupt_handler(struct trapframe *tf) {
         /* SBI timer events are one-shot; arm the next event before returning. */
         clock_set_next_event();
         ticks++;
+        if (current != NULL) {
+            sched_class_proc_tick(current);
+        }
         if (ticks % TICK_NUM == 0) {
             print_ticks();
-            //lab5 function1 2413603: request scheduling on return to U mode.
-            if (current != NULL) {
-                current->need_resched = 1;
-            }
         }
         break;
     case IRQ_S_EXT:

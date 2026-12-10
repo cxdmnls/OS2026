@@ -101,7 +101,7 @@ static int load_icode(unsigned char *binary, size_t size);
 static int user_main(void *arg);
 //LAB4 alloc_proc 2411834
 //lab5 function2 2413603 update alloc_proc
-//lab6 function1-1 YOUR CODE update alloc_proc
+//lab6 function1-1 2413603 update alloc_proc
 static struct proc_struct *
 alloc_proc(void)
 {
@@ -129,6 +129,12 @@ alloc_proc(void)
     proc->exit_code = 0;
     proc->wait_state = 0;
     proc->cptr = proc->yptr = proc->optr = NULL;
+    proc->rq = NULL;
+    list_init(&proc->run_link);
+    proc->time_slice = 0;
+    skew_heap_init(&proc->lab6_run_pool);
+    proc->lab6_stride = 0;
+    proc->lab6_priority = 1;
     return proc;
 }
 //LAB4 copy_mm 2411834
@@ -234,6 +240,10 @@ do_fork(uint32_t clone_flags, uintptr_t stack, struct trapframe *tf)
     }
 
     proc->parent = current;
+#ifdef LAB6_SCHED_SJF
+    // A forked job inherits its parent's burst estimate before becoming runnable.
+    proc->lab6_priority = current->lab6_priority;
+#endif
     if ((ret = setup_kstack(proc)) != 0)
     {
         goto bad_fork_cleanup_proc;
