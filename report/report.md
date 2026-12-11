@@ -27,7 +27,7 @@
 | 成员 | AI 编程工具 | 底层模型 | 备注 |
 |---|---|---|---|
 | 2413603-常侯鑫 | Codex | 本次模型版本待确认 | 前置迁入、调度框架、FIFO 与 SJF |
-| 2411834-张岩 | 由负责人填写 | 由负责人填写 | RR、CFS |
+| 2411834-张岩 | Codex | GPT-5 | RR、CFS、Prompt 与验证记录 |
 | 2413404-邓耀飞 | 由负责人填写 | 由负责人填写 | Stride、运行验证 |
 
 ## 三、实验整体逻辑分析
@@ -98,7 +98,11 @@ flowchart TD
 
 #### 模块功能描述
 
-由负责人填写 `RR_init`、`RR_enqueue`、`RR_dequeue`、`RR_pick_next`、`RR_proc_tick` 和注册逻辑，说明空队列、重复入队、时间片边界和队列状态。比较一个 Lab5 和 Lab6 实现不同的函数，分析时间片大小、RR 优缺点及优先级和多核拓展。
+RR 实现在 [default_sched.c](../code/kern/schedule/default_sched.c)，保留 `//lab6 function2 2411834` 标记。`RR_init` 初始化空链表和 `proc_num`，并把最大时间片设为 `MAX_TIME_SLICE`；`RR_enqueue` 用 `list_add_before` 把进程加入队尾，在 `time_slice <= 0` 或超过上限时重置，并同步 `proc->rq` 和 `proc_num`；`RR_dequeue` 用 `list_del_init` 移除进程、清空所属队列并减少计数；`RR_pick_next` 选择队首，空队列返回 `NULL`；`RR_proc_tick` 在每个 tick 递减时间片，归零时设置 `need_resched`。最后通过 `default_sched_class` 注册五个接口。
+
+入队前断言 `run_link` 为空，可阻止重复入队；出队断言 `proc->rq == rq` 且链接有效，避免删除错误队列。框架不把 `idleproc` 放入 RR 队列。因此，`run_link`、`proc->rq` 和 `rq->proc_num` 在入队、出队和空队列场景中保持一致。
+
+Lab5 的 `schedule()` 直接遍历 `proc_list` 寻找可运行进程；Lab6 则先重新入队仍可运行的当前进程，再通过 `pick_next` 和 `dequeue` 调用当前策略。若继续使用 Lab5 的选择方式，RR 的时间片、队尾轮转和后续 Stride 调度类都不会参与调度，策略与框架也无法解耦。
 
 #### 最终提示词
 
@@ -106,7 +110,11 @@ flowchart TD
 
 #### 实现迭代过程
 
-由负责人填写实际运行现象、问题及修正，测试证据放在第五节。
+首次注入测试既检查 `RR_scheduler` 的五个回调，也验证两个进程的队尾轮转：第一个进程出队后重新入队，下一次 `pick_next` 必须返回第二个进程。构建时还检查了时间片从 1 递减到 0 后 `need_resched` 的变化。RR 默认启动与 `priority.c` 对照均正常，优先级 1 到 5 的五个 CPU 密集子进程最终归一化份额为 `1 1 1 1 1`，说明 RR 在该测试中不按优先级偏置。
+
+![RR priority 实测](images/rr-priority.png)
+
+串口日志见 [rr-priority.log](logs/rr-priority.log)。RR 的优点是实现简单、饥饿风险低且响应时间有上界；缺点是不能区分优先级，时间片过大降低交互响应，过小则增加中断和上下文切换开销。如果要支持优先级，需要定义优先级到时间片的映射、默认优先级和运行中改优先级规则；当前实现只有单个静态运行队列，不支持多核、每 CPU 队列和负载均衡。
 
 ### 功能模块三 · Stride Scheduling
 
@@ -147,7 +155,13 @@ flowchart TD
 
 **负责人**　2411834-张岩
 
-由负责人填写虚拟运行时间、按权重更新的方法、接入方式及实际验证。指导书将该练习列为不计成绩的扩展。
+简化 CFS 位于独立的 [cfs_sched.c](../code/kern/schedule/cfs_sched.c)，标记为 `//lab6 Challenge 2 2411834`。由于 PCB 没有专用 CFS 字段，挑战类复用 `lab6_stride` 作为虚拟运行时间、`lab6_priority` 作为权重、`lab6_run_pool` 作为最小堆节点。每个 CPU tick 增加 `CFS_VRUNTIME_SCALE / weight`，调度时选择虚拟时间最小的任务；权重 0 归一化为 1。新任务仅在第一次运行、`lab6_stride == 0` 时对齐到 `min_vruntime`，已运行任务重新入队时保留其虚拟时间，避免优先级差异被追平。
+
+CFS 只通过 `-DCFS_SCHED` 接入 `sched_init()`，默认构建以及 FIFO/SJF 构建的条件分支保持不变。第一次运行曾得到 `1 2 1 2 2`，原因是 `min_vruntime` 被当前任务持续推进，旧任务重新入队时被错误对齐。修复后，约 2 秒窗口内的优先级 1 到 5 份额为 `1 2 3 4 6`，与目标 1:2:3:4:5 接近；最高优先级的小幅超调来自离散时间片、子进程启动时间差和短观察窗口。该实现保留 CFS 的核心思想，但与 Linux 的红黑树、nice 权重表、调度周期、抢占阈值、调度组和 SMP 负载均衡仍有明显差异。
+
+![CFS priority 实测](images/cfs-priority.png)
+
+串口日志见 [cfs-priority.log](logs/cfs-priority.log)。
 
 ## 五、测试与验证
 
@@ -165,7 +179,7 @@ make qemu
 
 ### RR、Stride 与整组评分
 
-张岩填写 RR 启动和轮转证据。邓耀飞填写 Stride 的 `priority.c` 输出、整组 `make grade` 结果和截图。截图统一放入 `images/`，上传后填写对应的相对链接。
+张岩负责的 RR 和 CFS 证据已放在本模块与 Challenge 2；RR 日志、CFS 日志和截图分别位于 `logs/` 与 `images/`。Stride 的 `priority.c` 输出、整组 `make grade` 结果和截图仍由邓耀飞填写。
 
 ## 六、实验总结与收获
 

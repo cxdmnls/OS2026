@@ -68,12 +68,48 @@ proc_struct 已定义 rq、run_link、time_slice、lab6_run_pool、lab6_stride�
 
 ## 张岩 · Round Robin
 
-待负责人填写实际提示词及规格。
+[PROMPT]
 
-## 邓耀飞 · Stride Scheduling
+在现有 RISC-V uCore Lab6 工程中实现张岩负责的 Round Robin 调度类。只修改 `kern/schedule/default_sched.c` 的 `//lab6 function2 YOUR CODE` 位置，完成 `RR_init`、`RR_enqueue`、`RR_dequeue`、`RR_pick_next`、`RR_proc_tick`，定义名为 `RR_scheduler` 的 `default_sched_class`，并把标记写为 `//lab6 function2 2411834`。
 
-待负责人填写实际提示词及规格。
+[RELY]
+
+`struct sched_class` 固定五个接口。`struct run_queue` 提供 `run_list`、`proc_num`、`max_time_slice` 和 `lab6_run_pool`；`struct proc_struct` 提供 `rq`、`run_link`、`time_slice`、`need_resched`。通用框架负责在唤醒时入队、在调度时选择并出队，并排除 `idleproc`。
+
+[GUARANTEE]
+
+不修改其他调度策略和 PCB 布局。所有队列操作必须同步 `run_link`、`proc->rq` 和 `rq->proc_num`。空队列返回 `NULL`；重复入队和错误出队用断言拒绝；时间片无效时在入队阶段重置；时间片归零时设置 `need_resched`。
+
+[SPECIFICATION]
+
+- `RR_enqueue` 加入队尾；`RR_pick_next` 返回队首；`RR_dequeue` 将被选进程从就绪队列移除并执行 `list_del_init`。
+- 两个进程依次入队时先选第一个；第一个进程重新入队后，下一次必须选择第二个。
+- 时间片从 1 递减到 0 后，`need_resched` 必须为 1。
+- QEMU 启动应显示 `sched class: RR_scheduler`，用户进程和 init 内存自检正常。
+- RR 下 `priority.c` 的五个子进程份额应近似相等；本实验实测为 `1 1 1 1 1`。
 
 ## 张岩 · Challenge 2
+
+[PROMPT]
+
+在 uCore Lab6 调度框架下实现单 CPU、教学用途的简化 CFS，放入新的 `kern/schedule/cfs_sched.c`，不要修改 Stride、FIFO 或 SJF 的实现。定义 `cfs_sched_class`，完成五个调度接口，并通过 `CFS_SCHED` 编译开关选择。
+
+[RELY]
+
+PCB 没有专用 CFS 字段，可以在该挑战类中复用 `lab6_stride` 作为虚拟运行时间、`lab6_priority` 作为权重、`lab6_run_pool` 作为最小堆节点。现有 `skew_heap_*` 接口提供插入和删除。
+
+[GUARANTEE]
+
+优先级 0 归一化为 1。每个 tick 的虚拟时间增量为 `CFS_VRUNTIME_SCALE / weight`。只有当 `lab6_stride == 0` 的首次运行任务才对齐到 `min_vruntime`；已运行任务重新入队时保留虚拟时间。`min_vruntime` 只根据就绪队列最小节点单调推进。入队、出队必须同步堆根、`proc->rq` 和 `proc_num`。
+
+[SPECIFICATION]
+
+- 空斜堆返回 `NULL`，否则选择虚拟时间最小的任务。
+- 两个不同权重任务运行相同 tick 后，低权重任务的虚拟时间增量应更大。
+- 五任务 1000 tick 模拟的实际 tick 数与理论权重份额误差不超过 50。
+- `priority.c` 在 CFS 下应呈现随优先级增长且接近 1:2:3:4:5 的份额。
+- 默认构建仍为 RR，只有 `-DCFS_SCHED` 时选择 `cfs_sched_class`。
+
+## 邓耀飞 · Stride Scheduling
 
 待负责人填写实际提示词及规格。
