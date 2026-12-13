@@ -6,7 +6,7 @@
 |---|---|
 | **实验名称** | Lab6 进程调度 |
 | **小组成员** | 2413603-常侯鑫、2411834-张岩、2413404-邓耀飞 |
-| **完成日期** | 小组完成集成验证后登记 |
+| **完成日期** | 2026 年 12 月 13 日 |
 
 ### 小组分工
 
@@ -28,7 +28,7 @@
 |---|---|---|---|
 | 2413603-常侯鑫 | Codex | 本次模型版本待确认 | 前置迁入、调度框架、FIFO 与 SJF |
 | 2411834-张岩 | Codex | GPT-5 | RR、CFS、Prompt 与验证记录 |
-| 2413404-邓耀飞 | 由负责人填写 | 由负责人填写 | Stride、运行验证 |
+| 2413404-邓耀飞 | Codex | GPT-6 | Stride、QEMU 演示与整组评分 |
 
 ## 三、实验整体逻辑分析
 
@@ -122,15 +122,23 @@ Lab5 的 `schedule()` 直接遍历 `proc_list` 寻找可运行进程；Lab6 则�
 
 #### 模块功能描述
 
-由负责人填写斜堆比较函数及五项策略接口，说明 stride 回绕、正优先级、队列成员状态和策略切换。结合 `priority.c` 说明长期分配比例，完成指导书关于 stride 差值上界和 BIG_STRIDE 取值的两道问题。
+[default_sched_stride.c](../code/kern/schedule/default_sched_stride.c) 用最小斜堆保存可运行进程。`stride_init` 清空堆根和计数，设置 5 tick 时间片。`stride_enqueue` 插入 PCB 内嵌的 `lab6_run_pool` 节点，保留合法剩余时间片，耗尽或越界才重置。`stride_dequeue` 删除节点并清空链接。两者同时更新堆根、`proc->rq` 和 `proc_num`。
+
+`stride_pick_next` 在空堆返回 `NULL`，否则用 `le2proc` 从堆根得到进程，只给它加一次步长。优先级 0 按 1 计算，若整数除法得到 0 则步长取 1。框架随即移除堆根，合并两个子堆，下一次入队才按新值排序。`stride_proc_tick` 只递减正时间片，归零时设置 `need_resched`。五个回调注册到 `stride_sched_class`，由 [sched_init()](../code/kern/schedule/sched.c) 按编译开关选择。
+
+**为什么最大差值不超过最大步长？** 假设固定的一组进程从相同的 stride 开始且持续就绪。用未回绕的理论值分析，设当前最小值为 m，最大步长为 P。初始跨度为 0。若所有值都在 [m, m + P] 内，一次调度只把最小值增加至多 P，其余值不变。新最小值不会降低，新最大值至多为 m + P，归纳得跨度始终不超过 P。中途加入或长期睡眠后带着旧值返回的进程可能打破此前提。
+
+**BIG_STRIDE 如何取值？** 32 位环形计数要求比较距离严格小于 2³¹，故取 `0x7FFFFFFF`，权重为 1 时也满足上界。比较器先做无符号减法再转为 `int32_t`。例如 `0xFFFFFFFE - 2` 解释为 -4，回绕前的进程排在前面。`skew_heap_merge` 判断的是 `comp(a, b) == -1`，因此还需把 -4 转为 -1。
+
+**为什么长期份额近似正比于优先级？** 设进程 i 的权重为 wᵢ，步长为 pᵢ，获选 nᵢ 次后累计增加 nᵢpᵢ。由差值上界，任意两项累计增量之差有界，运行越久，相对误差越小。因此获选次数之比趋近步长的反比。当 pᵢ ≈ BIG_STRIDE / wᵢ，且各进程基本用完整个等长时间片时，CPU 份额约为 wᵢ / Σwⱼ。频繁阻塞、整数截断和极大权重下的最小步长限制都会影响该近似。
 
 #### 最终提示词
 
-在 [prompt.md](prompt.md) 的 Stride 章节放入实际使用的完整提示词及规格。
+见 [prompt.md](prompt.md#邓耀飞--stride-scheduling)。提示词明确了 Stride 的调度规则与验证目标，并列出了斜堆操作、stride 回绕比较、步长计算和时间片边界的验收条件。
 
 #### 实现迭代过程
 
-由负责人填写实现迭代、实际 CPU 分配趋势和对偏差的解释，测试证据放在第五节。
+先对照斜堆源码检查比较器返回值，再沿 `schedule()` 核对选取、步长更新和删除的顺序。注入测试验证了最小值选择、步长增加、时间片耗尽与清空队列。回绕与零权重按上述代码路径核对。短窗口的计数随权重递增，但取整后有重复值，因此又在临时副本中延长观察时间，结果见第五节。
 
 ### Challenge 1 · FIFO 与非抢占 SJF
 
@@ -179,7 +187,57 @@ make qemu
 
 ### RR、Stride 与整组评分
 
-张岩负责的 RR 和 CFS 证据已放在本模块与 Challenge 2；RR 日志、CFS 日志和截图分别位于 `logs/` 与 `images/`。Stride 的 `priority.c` 输出、整组 `make grade` 结果和截图仍由邓耀飞填写。
+**负责人**　2413404-邓耀飞
+
+#### QEMU 演示
+
+本机使用 WSL、RISC-V GCC 14.2.0、QEMU 4.1.1 和 GDB Multiarch。在 `code/` 下执行以下命令。GCC 14 对原有 `kmalloc.c` 的整数转指针报错，此处仅将该诊断降为警告。切换策略前清理旧对象，使用环境变量传入 `DEFS`，让 `build-priority` 追加用户程序符号。
+
+```bash
+export PATH=/opt/qemu-4.1.1/bin:$PATH
+export DEFS=-Wno-error=int-conversion
+make clean
+DEFS="$DEFS -DLAB6_SCHED_STRIDE" make -j6 build-priority
+make qemu
+```
+
+先确认 `sched class: stride_scheduler` 和 `kernel_execve` 中的 `priority`，再看父进程通过 `waitpid` 回收的计数。出现 `init check memory pass.` 后可按 Ctrl+A 再按 X 退出。采集日志时用 `timeout` 在自检后停止 QEMU。
+
+| 优先级 | PID | 理论份额 | 原版 2 秒 acc | 延长至 10 秒 acc | 10 秒实测份额 |
+|---|---|---:|---:|---:|---:|
+| 1 | 3 | 6.67% | 348000 | 1652000 | 7.11% |
+| 2 | 4 | 13.33% | 656000 | 3144000 | 13.54% |
+| 3 | 5 | 20.00% | 756000 | 4572000 | 19.69% |
+| 4 | 6 | 26.67% | 1168000 | 6168000 | 26.56% |
+| 5 | 7 | 33.33% | 1412000 | 7684000 | 33.09% |
+
+[RR 对照](logs/rr-priority.log) 为 `1 1 1 1 1`。[原版 Stride](logs/stride-final.log) 为 `1 2 2 3 4`。五个子进程运行相同循环，acc 占总计数的比例可估计 CPU 份额。程序每 4000 次检查一次全局时间，子进程启动与退出时刻不同，且归一化时以第一个进程为分母再取整，短窗口会放大偏差。串口中父子打印有交错，表中按 PID 读取 acc。
+
+仅在临时副本把 [priority.c](../code/user/priority.c) 的 `MAX_TIME` 从 2000 改为 10000 后重新构建，[长窗口](logs/stride-long.log) 得到 `1 2 3 4 5`。原版程序和评分用例保持不变。
+
+![QEMU 两次串口日志摘录](images/stride-priority.png)
+
+#### 整组评分
+
+评分使用 `DEBUG_GRADE`。首次接通调试器后得分 30/60，串口显示旧的 `print_ticks()` 在第 100 tick 触发 `EOT`，此时用户程序尚未完成。将评分结束点移到 `init_main()` 回收全部子进程并通过自检之后，进入 `kmonitor(NULL)` 供脚本在 `readline` 停下。正常构建继续原调度循环。未改动评分脚本及注入断言。
+
+本机用临时命令适配脚本需要的 GDB 名称和 RV64 架构。沿用上面的 PATH 和 DEFS，在同一 WSL 终端运行。
+
+```bash
+tools_dir=$(mktemp -d)
+cat > "$tools_dir/riscv64-unknown-elf-gdb" <<'EOF'
+#!/bin/sh
+exec gdb-multiarch -iex 'set architecture riscv:rv64' "$@"
+EOF
+chmod +x "$tools_dir/riscv64-unknown-elf-gdb"
+export PATH="$tools_dir:$PATH"
+make grade GRADE_TMP="$tools_dir/rr"
+DEFS="$DEFS -DLAB6_SCHED_STRIDE" make grade GRADE_TMP="$tools_dir/stride"
+```
+
+[默认 RR](logs/grade.log) 和 [Stride](logs/stride-grade.log) 均为 **60/60**。两次均通过 RR 接口 10 分、Stride 接口 10 分、priority 运行与回收 30 分、启动自检 10 分。评分脚本检查运行结果和关键输出，份额比例另由上表验证。
+
+![两次 make grade 日志](images/grade.png)
 
 ## 六、实验总结与收获
 

@@ -58,6 +58,8 @@ void sched_init(void)
     sched_class = &fifo_sched_class;
 #elif defined(LAB6_SCHED_SJF)
     sched_class = &sjf_sched_class;
+#elif defined(LAB6_SCHED_STRIDE)
+    sched_class = &stride_sched_class;
 #else
     sched_class = &default_sched_class;
 #endif

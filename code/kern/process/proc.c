@@ -1,4 +1,5 @@
 #include <proc.h>
+#include <kmonitor.h>
 #include <kmalloc.h>
 #include <string.h>
 #include <sync.h>
@@ -916,6 +917,11 @@ init_main(void *arg)
     assert(list_next(&proc_list) == &initproc->list_link);
     assert(list_prev(&proc_list) == &idleproc->list_link);
     cprintf("init check memory pass.\n");
+#ifdef DEBUG_GRADE
+    // Lab6 priority runs beyond 100 ticks. Stop only after init has reaped all children.
+    cprintf("End of Test.\n");
+    kmonitor(NULL);
+#endif
     cprintf("To U: \"en.., Bye, Bye. :)\"\n");
     for (;;)
     {

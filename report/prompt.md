@@ -112,4 +112,22 @@ PCB 没有专用 CFS 字段，可以在该挑战类中复用 `lab6_stride` 作�
 
 ## 邓耀飞 · Stride Scheduling
 
-待负责人填写实际提示词及规格。
+[PROMPT]
+
+在 uCore Lab6 的 `kern/schedule/default_sched_stride.c` 中使用最小斜堆实现 Stride 调度算法。完成比较函数 `proc_stride_comp_f` 和 `stride_init`、`stride_enqueue`、`stride_dequeue`、`stride_pick_next`、`stride_proc_tick` 五个调度接口，定义 `stride_sched_class`，并在 `sched_init()` 中通过 `LAB6_SCHED_STRIDE` 编译开关选择该调度类。
+
+[RELY]
+
+`alloc_proc()` 已初始化 PCB 中的 `lab6_run_pool`、`lab6_stride` 和 `lab6_priority`。`libs/skew_heap.h` 提供斜堆的插入和删除操作，可用 `le2proc()` 从节点取得进程。`schedule()` 在 `pick_next` 返回后立即调用 `dequeue`，时钟中断通过 `sched_class_proc_tick()` 将节拍交给当前调度类。
+
+[GUARANTEE]
+
+每次选择 stride 最小的进程，仅将其 `lab6_stride` 增加 `BIG_STRIDE / lab6_priority`。优先级为 0 时按 1 计算，步长最小为 1。取 `BIG_STRIDE = 0x7FFFFFFF`，比较时先做 32 位无符号减法，再将差值转为 `int32_t`，按符号返回 -1、0 或 1。入队和出队时同步更新堆根、`proc->rq` 和 `proc_num`。保留默认 RR 和已有扩展调度类。
+
+[SPECIFICATION]
+
+- 初始化及最后一个进程出队后，堆根为 `NULL`，`proc_num` 为 0，`stride_pick_next` 返回 `NULL`。
+- 两个进程的 stride 均为 0、优先级分别为 1 和 2 时，各获选一次后的 stride 应分别为 `BIG_STRIDE` 和 `BIG_STRIDE / 2`。
+- 在跨度小于 2³¹ 时，`0xFFFFFFFE` 应先于回绕后的 `0x00000002`。相同 stride 可任选其一。
+- 有效剩余时间片继续使用，否则补到 5。时间片从 1 变为 0 时置 `need_resched`，重复 tick 不下溢。
+- 启用 `-DLAB6_SCHED_STRIDE` 后，QEMU 应显示 `sched class: stride_scheduler`。运行 `priority.c`，观察窗口足够长时，五个子进程的累计计数之比应接近 1:2:3:4:5。
